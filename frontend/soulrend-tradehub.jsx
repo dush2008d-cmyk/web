@@ -552,7 +552,7 @@ function MarketPage({ setPage, setSelectedItem, items }) {
 }
 
 // ===== ITEM DETAIL PAGE =====
-function ItemDetailPage({ item, setPage, items, listings, recentTrades }) {
+function ItemDetailPage({ item, setPage, items, listings, recentTrades, setSelectedItem }) {
   const [tab, setTab] = useState("overview");
   const availableItems = items || [];
   const related = availableItems.filter(i=>i.rarity===item.rarity && i.id!==item.id).slice(0,3);
@@ -731,8 +731,8 @@ function ItemDetailPage({ item, setPage, items, listings, recentTrades }) {
         <div>
           <h3 style={{fontFamily:"var(--font-head)",fontSize:20,fontWeight:600,marginBottom:16}}>Similar Rarity Items</h3>
           <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:16}}>
-            {related.map(item=>(
-              <ItemCard key={item.id} item={item} onClick={()=>{}}/>
+            {related.map(rel=>(
+              <ItemCard key={rel.id} item={rel} onClick={()=>{setSelectedItem(rel); setPage("item");}}/>
             ))}
           </div>
         </div>
@@ -742,7 +742,7 @@ function ItemDetailPage({ item, setPage, items, listings, recentTrades }) {
 }
 
 // ===== LISTINGS PAGE =====
-function ListingsPage({ setPage, items, listings, setListings, user }) {
+function ListingsPage({ setPage, items, listings, setListings, user, setTargetListing }) {
   const [showCreate, setShowCreate] = useState(false);
   const [myItem, setMyItem] = useState("");
   const [wantItem, setWantItem] = useState("");
@@ -910,7 +910,7 @@ function ListingsPage({ setPage, items, listings, setListings, user }) {
                     Remove Listing
                   </button>
                 ) : (
-                  <button onClick={()=>setPage("offers")}
+                  <button onClick={()=>{setTargetListing(l); setPage("offers");}}
                     style={{background:"var(--accentDim)",border:"1px solid rgba(0,212,255,0.3)",color:"var(--accent)",padding:"7px",borderRadius:6,cursor:"pointer",fontSize:13,fontWeight:600}}>
                     Send Offer →
                   </button>
@@ -925,53 +925,73 @@ function ListingsPage({ setPage, items, listings, setListings, user }) {
 }
 
 // ===== OFFERS PAGE =====
-function OffersPage() {
-  const [step, setStep] = useState(1); // 1=build, 2=negotiate, 3=session
-  const [myOffer, setMyOffer] = useState([]);
-  const [theirOffer, setTheirOffer] = useState([]);
-  const [gems, setGems] = useState(0);
-  const [msgs, setMsgs] = useState([
-    {from:"user1",text:"Hey, interested in Shadow Claw for your Celestial Crown?",time:"2m ago",ok:true},
-    {from:"user2",text:"Sure! But I think I need a bit more value.",time:"1m ago",ok:true},
-  ]);
-  const [input, setInput] = useState("");
-  const [warn, setWarn] = useState("");
-  const [tradeId, setTradeId] = useState(null);
+function OffersPage({ targetListing, setTargetListing, user, items }) {
+  const [step, setStep] = useState(targetListing ? "build" : "dashboard");
+  const [sentOffers, setSentOffers] = useState([]);
+  const [receivedOffers, setReceivedOffers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  
+  const [activeOffer, setActiveOffer] = useState(null);
+  const [myOfferItems, setMyOfferItems] = useState([]);
+  const [myGems, setMyGems] = useState(0);
+  const [tradeSession, setTradeSession] = useState(null);
 
-  const myVal = myOffer.reduce((s,i)=>s+getItemValue(i),0) + gems;
-  const theirVal = theirOffer.reduce((s,i)=>s+getItemValue(i),0);
-  const diff = myVal - theirVal;
-  const fairness = Math.abs(diff) < theirVal*0.05 ? "fair" : diff > 0 ? "overpay" : "underpay";
-
-  function addMyItem(item) {
-    if(!myOffer.find(i=>i.id===item.id)) setMyOffer(o=>[...o,item]);
-  }
-  function removeMyItem(id) { setMyOffer(o=>o.filter(i=>i.id!==id)); }
-
-  function sendMsg() {
-    if(!input.trim()) return;
-    if(!moderateMsg(input)) {
-      setWarn("⚠️ Message blocked: Contains prohibited content (phone numbers, payment references, social handles, or external links are not allowed).");
-      setInput("");
-      setTimeout(()=>setWarn(""),5000);
-      return;
+  useEffect(() => {
+    if (step === "dashboard") {
+      setLoading(true);
+      fetchJson("/trade/offers/my-offers")
+        .then(res => { setSentOffers(res.sent); setReceivedOffers(res.received); })
+        .catch(err => setError(err.message))
+        .finally(() => setLoading(false));
     }
-    setMsgs(m=>[...m,{from:"me",text:input,time:"Just now",ok:true}]);
-    setInput("");
-    setWarn("");
+  }, [step]);
+
+  function handleSendOffer() {
+    setError("");
+    const payload = {
+      listingId: targetListing.id,
+      senderItems: myOfferItems.map(i => i.id),
+      senderGems: myGems,
+      receiverItems: [targetListing.itemId],
+      receiverGems: 0
+    };
+    fetchJson("/trade/offers", { method: "POST", body: JSON.stringify(payload) })
+      .then(() => { setTargetListing(null); setStep("dashboard"); })
+      .catch(err => setError(err.message));
   }
 
-  function generateTradeSession() {
-    setTradeId("RBX-" + Math.random().toString(36).slice(2,8).toUpperCase());
-    setStep(3);
+  function handleAccept(offerId) {
+    setError("");
+    fetchJson("/trade/offers/accept", { method: "POST", body: JSON.stringify({ offerId }) })
+      .then((res) => { setTradeSession(res.tradeSession); setStep("session"); })
+      .catch(err => setError(err.message));
   }
 
-  return (
-    <div style={{maxWidth:1100,margin:"0 auto",padding:"32px 24px",animation:"fadeIn 0.3s ease"}}>
-      <h1 style={{fontFamily:"var(--font-head)",fontSize:28,fontWeight:700,marginBottom:24}}>🤝 Trade Offers</h1>
+  function handleDecline(offerId) {
+    setError("");
+    fetchJson("/trade/offers/decline", { method: "POST", body: JSON.stringify({ offerId }) })
+      .then(() => { setStep("dashboard"); setActiveOffer(null); })
+      .catch(err => setError(err.message));
+  }
 
-      {step===3&&tradeId ? (
-        // TRADE SESSION
+  function handleCounter() {
+    setError("");
+    const payload = {
+      offerId: activeOffer.id,
+      senderItems: myOfferItems.map(i => i.id),
+      senderGems: myGems,
+      receiverItems: [activeOffer.listing.itemId],
+      receiverGems: 0
+    };
+    fetchJson("/trade/offers/counter", { method: "POST", body: JSON.stringify(payload) })
+      .then(() => { setActiveOffer(null); setStep("dashboard"); })
+      .catch(err => setError(err.message));
+  }
+
+  if (step === "session" && tradeSession) {
+    return (
+      <div style={{maxWidth:1100,margin:"0 auto",padding:"32px 24px",animation:"fadeIn 0.3s ease"}}>
         <div style={{textAlign:"center",padding:"48px 24px"}}>
           <div style={{fontSize:64,marginBottom:16}}>🎮</div>
           <h2 style={{fontFamily:"var(--font-head)",fontSize:28,fontWeight:700,marginBottom:8,color:"var(--green)"}}>Trade Session Created!</h2>
@@ -979,197 +999,221 @@ function OffersPage() {
           <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:16,padding:32,maxWidth:480,margin:"0 auto"}}>
             <div style={{marginBottom:20}}>
               <div style={{fontSize:12,color:"var(--text2)",marginBottom:6,textTransform:"uppercase",letterSpacing:2}}>Trade ID</div>
-              <div style={{fontFamily:"var(--font-mono)",fontSize:28,fontWeight:700,color:"var(--accent)",letterSpacing:4}}>{tradeId}</div>
+              <div style={{fontFamily:"var(--font-mono)",fontSize:28,fontWeight:700,color:"var(--accent)",letterSpacing:4}}>{tradeSession.tradeCode}</div>
             </div>
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16,marginBottom:20}}>
               <div style={{background:"var(--bg3)",borderRadius:8,padding:16}}>
                 <div style={{fontSize:11,color:"var(--text2)",marginBottom:8}}>TRADE LOCATION</div>
                 <div style={{fontWeight:600}}>🗺️ Grand Exchange</div>
-                <div style={{fontSize:12,color:"var(--text1)"}}>Zone 3, Platform B</div>
-              </div>
-              <div style={{background:"var(--bg3)",borderRadius:8,padding:16}}>
-                <div style={{fontSize:11,color:"var(--text2)",marginBottom:8}}>SERVER CODE</div>
-                <div style={{fontFamily:"var(--font-mono)",fontWeight:700,color:"var(--purple)"}}>
-                  {Math.random().toString(36).slice(2,8).toUpperCase()}
-                </div>
+                <div style={{fontSize:12,color:"var(--text1)"}}>{tradeSession.location}</div>
               </div>
             </div>
             <div style={{background:"rgba(239,68,68,0.08)",border:"1px solid rgba(239,68,68,0.2)",borderRadius:8,padding:12,fontSize:12,color:"#ef4444",textAlign:"left"}}>
-              ⚠️ This trade session expires in <strong>30 minutes</strong>. Both parties must be present.
+              ⚠️ This trade session expires soon. Both parties must be present.
             </div>
           </div>
-          <button onClick={()=>{setStep(1);setTradeId(null);}} style={{marginTop:20,background:"transparent",border:"1px solid var(--border)",color:"var(--text1)",padding:"10px 24px",borderRadius:8,cursor:"pointer",fontSize:14}}>
-            Back to Offers
+          <button onClick={()=>{setStep("dashboard");setTradeSession(null);}} style={{marginTop:20,background:"transparent",border:"1px solid var(--border)",color:"var(--text1)",padding:"10px 24px",borderRadius:8,cursor:"pointer",fontSize:14}}>
+            Back to Dashboard
           </button>
         </div>
-      ) : (
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:20}}>
-        {/* LEFT: OFFER BUILDER */}
-        <div>
-          <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:12,padding:20,marginBottom:16}}>
-            <h3 style={{fontFamily:"var(--font-head)",fontSize:18,fontWeight:600,marginBottom:16}}>🧱 Build Your Offer</h3>
+      </div>
+    );
+  }
 
-            {/* My Items */}
-            <div style={{marginBottom:16}}>
-              <div style={{fontSize:12,color:"var(--text2)",marginBottom:8,textTransform:"uppercase",letterSpacing:1}}>Your Items</div>
-              {myOffer.length===0&&<div style={{fontSize:13,color:"var(--text2)",padding:10,background:"var(--bg3)",borderRadius:6,textAlign:"center"}}>No items added</div>}
-              {myOffer.map(item=>(
-                <div key={item.id} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 10px",background:"var(--bg3)",borderRadius:6,marginBottom:6}}>
-                  <div style={{display:"flex",alignItems:"center",gap:8}}>
-                    <span>{item.icon}</span>
-                    <div>
-                      <div style={{fontSize:13,fontWeight:500}}>{item.name}</div>
-                      <div style={{fontSize:11,fontFamily:"var(--font-mono)",color:"var(--gold)"}}>{fmtVal(getItemValue(item))} 💎</div>
-                    </div>
-                  </div>
-                  <button onClick={()=>removeMyItem(item.id)} style={{background:"var(--redDim)",border:"none",color:"var(--red)",padding:"3px 8px",borderRadius:4,cursor:"pointer",fontSize:13}}>✕</button>
-                </div>
-              ))}
-            </div>
-
-            {/* Add Item */}
-            <div style={{marginBottom:12}}>
-              <div style={{fontSize:12,color:"var(--text2)",marginBottom:6}}>Add item to offer:</div>
-              <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-                {/* placeholder list */}
-              </div>
-            </div>
-
-            {/* Gems */}
-            <div style={{marginBottom:16}}>
-              <div style={{fontSize:12,color:"var(--text2)",marginBottom:6}}>Add Gems 💎</div>
-              <div style={{display:"flex",gap:8}}>
-                {[0,500,1000,5000,10000].map(g=>(
-                  <button key={g} onClick={()=>setGems(g)}
-                    style={{background:gems===g?"var(--goldDim)":"var(--bg3)",border:gems===g?"1px solid rgba(245,197,66,0.4)":"1px solid var(--border)",
-                    color:gems===g?"var(--gold)":"var(--text1)",padding:"5px 10px",borderRadius:6,cursor:"pointer",fontSize:12,fontFamily:"var(--font-mono)"}}>
-                    {g===0?"None":fmtVal(g)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* VALUE INDICATOR */}
-            <div style={{
-              padding:16,borderRadius:10,border:"1px solid",
-              background: fairness==="fair"?"var(--greenDim)":fairness==="overpay"?"rgba(168,85,247,0.1)":"var(--redDim)",
-              borderColor: fairness==="fair"?"rgba(34,197,94,0.3)":fairness==="overpay"?"rgba(168,85,247,0.3)":"rgba(239,68,68,0.3)",
-            }}>
-              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,textAlign:"center"}}>
-                <div>
-                  <div style={{fontSize:11,color:"var(--text2)",marginBottom:3}}>YOUR VALUE</div>
-                  <div style={{fontFamily:"var(--font-mono)",fontWeight:700,color:"var(--text0)"}}>{fmtVal(myVal)} 💎</div>
-                </div>
-                <div>
-                  <div style={{fontSize:11,color:"var(--text2)",marginBottom:3}}>STATUS</div>
-                  <div style={{fontWeight:700,fontSize:14,
-                    color:fairness==="fair"?"var(--green)":fairness==="overpay"?"var(--purple)":"var(--red)"}}>
-                    {fairness==="fair"?"✓ Fair":fairness==="overpay"?"▲ Overpay":"▼ Underpay"}
-                  </div>
-                </div>
-                <div>
-                  <div style={{fontSize:11,color:"var(--text2)",marginBottom:3}}>THEIR VALUE</div>
-                  <div style={{fontFamily:"var(--font-mono)",fontWeight:700,color:"var(--text0)"}}>{fmtVal(theirVal)} 💎</div>
-                </div>
-              </div>
-              {diff!==0&&<div style={{textAlign:"center",fontSize:12,marginTop:8,color:"var(--text1)"}}>
-                Difference: {diff>0?"+":""}{fmtVal(diff)} 💎
-              </div>}
-            </div>
-
-            <div style={{display:"flex",gap:8,marginTop:16}}>
-              <button onClick={()=>setStep(2)} disabled={myOffer.length===0}
-                style={{flex:1,background:"var(--accent)",color:"var(--bg0)",border:"none",padding:"11px",borderRadius:8,fontWeight:700,fontSize:14,cursor:"pointer",opacity:myOffer.length===0?0.4:1}}>
-                Send Offer →
-              </button>
-              <button style={{background:"var(--bg3)",border:"1px solid var(--border)",color:"var(--text1)",padding:"11px",borderRadius:8,cursor:"pointer",fontSize:14}}>
-                Counter
-              </button>
-            </div>
-          </div>
-
-          {/* Their offer */}
+  if (step === "dashboard") {
+    return (
+      <div style={{maxWidth:1100,margin:"0 auto",padding:"32px 24px",animation:"fadeIn 0.3s ease"}}>
+        <h1 style={{fontFamily:"var(--font-head)",fontSize:28,fontWeight:700,marginBottom:24}}>🤝 Trade Offers</h1>
+        {error && <div style={{background:"rgba(239,68,68,0.1)",color:"var(--red)",padding:12,borderRadius:8,marginBottom:20}}>{error}</div>}
+        
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:24}}>
+          {/* Incoming Offers */}
           <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:12,padding:20}}>
-            <h3 style={{fontFamily:"var(--font-head)",fontSize:16,fontWeight:600,marginBottom:12}}>📨 Their Offer</h3>
-            {theirOffer.map(item=>(
-              <div key={item.id} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",background:"var(--bg3)",borderRadius:6}}>
-                <span style={{fontSize:24}}>{item.icon}</span>
-                <div>
-                  <div style={{fontSize:13,fontWeight:500}}>{item.name}</div>
-                  <RarBadge rarity={item.rarity}/>
-                  <span style={{fontSize:11,fontFamily:"var(--font-mono)",color:"var(--gold)",marginLeft:8}}>{fmtVal(getItemValue(item))} 💎</span>
-                </div>
-              </div>
-            ))}
-            <div style={{display:"flex",gap:8,marginTop:12}}>
-              <button onClick={generateTradeSession}
-                style={{flex:1,background:"var(--greenDim)",border:"1px solid rgba(34,197,94,0.3)",color:"var(--green)",padding:"10px",borderRadius:8,fontWeight:700,cursor:"pointer",fontSize:13}}>
-                ✓ Accept Trade
-              </button>
-              <button style={{flex:1,background:"var(--redDim)",border:"1px solid rgba(239,68,68,0.3)",color:"var(--red)",padding:"10px",borderRadius:8,cursor:"pointer",fontSize:13}}>
-                ✕ Decline
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* RIGHT: NEGOTIATION CHAT */}
-        <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:12,padding:20,display:"flex",flexDirection:"column",height:580}}>
-          <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:4}}>
-            <h3 style={{fontFamily:"var(--font-head)",fontSize:18,fontWeight:600}}>💬 Trade Chat</h3>
-            <div className="live-dot" style={{width:6,height:6}}/>
-          </div>
-          <div style={{background:"rgba(239,68,68,0.08)",border:"1px solid rgba(239,68,68,0.2)",borderRadius:6,padding:"8px 12px",marginBottom:16,fontSize:11,color:"#ef4444"}}>
-            ⚠️ All trade conversations are monitored and logged. Real-money trading and off-platform transactions are prohibited.
-          </div>
-
-          <div style={{flex:1,overflowY:"auto",display:"flex",flexDirection:"column",gap:10,marginBottom:16}}>
-            {msgs.map((m,i)=>{
-              const isMe=m.from==="me";
-              return (
-                <div key={i} style={{display:"flex",gap:8,justifyContent:isMe?"flex-end":"flex-start"}}>
-                  {!isMe&&<span style={{fontSize:18,flexShrink:0,alignSelf:"flex-end"}}>👤</span>}
-                  <div style={{
-                    maxWidth:"75%",padding:"10px 14px",borderRadius:12,
-                    background:isMe?"var(--accentDim)":"var(--bg3)",
-                    border:"1px solid",borderColor:isMe?"rgba(0,212,255,0.3)":"var(--border)",
-                    borderBottomRightRadius:isMe?2:12,
-                    borderBottomLeftRadius:isMe?12:2,
-                  }}>
-                    {!isMe&&<div style={{fontSize:11,color:"var(--accent)",fontWeight:600,marginBottom:3}}>{m.from}</div>}
-                    <div style={{fontSize:13,lineHeight:1.5}}>{m.text}</div>
-                    <div style={{fontSize:10,color:"var(--text2)",marginTop:4,textAlign:"right"}}>{m.time}</div>
+            <h3 style={{fontFamily:"var(--font-head)",fontSize:18,fontWeight:600,marginBottom:16}}>📥 Incoming Offers</h3>
+            {loading ? <div style={{color:"var(--text2)"}}>Loading...</div> : receivedOffers.length === 0 ? <div style={{color:"var(--text2)"}}>No incoming offers.</div> :
+              receivedOffers.map(o => (
+                <div key={o.id} style={{padding:12,background:"var(--bg3)",border:"1px solid var(--border)",borderRadius:8,marginBottom:10,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div>
+                    <div style={{fontSize:14,fontWeight:600}}>From {o.sender.username}</div>
+                    <div style={{fontSize:12,color:"var(--text1)"}}>Offered {o.senderItems.length} items + {o.senderGems}💎</div>
                   </div>
+                  <button onClick={()=>{setActiveOffer(o); setStep("review"); setMyOfferItems([]); setMyGems(0);}} style={{background:"var(--accent)",color:"var(--bg0)",border:"none",padding:"6px 12px",borderRadius:6,fontWeight:600,cursor:"pointer",fontSize:12}}>
+                    Review
+                  </button>
                 </div>
-              );
-            })}
+              ))
+            }
           </div>
-
-          {warn&&(
-            <div style={{background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.3)",borderRadius:6,padding:"8px 12px",marginBottom:10,fontSize:12,color:"var(--red)"}}>
-              {warn}
-            </div>
-          )}
-
-          <div style={{display:"flex",gap:8}}>
-            <input value={input} onChange={e=>setInput(e.target.value)}
-              onKeyDown={e=>{if(e.key==="Enter")sendMsg();}}
-              placeholder="Type a message... (no phone numbers, payments, or social handles)"
-              style={{flex:1,background:"var(--bg3)",border:"1px solid var(--border)",color:"var(--text0)",padding:"9px 12px",borderRadius:8,fontSize:13,outline:"none",fontFamily:"var(--font-body)"}}/>
-            <button onClick={sendMsg}
-              style={{background:"var(--accent)",color:"var(--bg0)",border:"none",padding:"9px 16px",borderRadius:8,fontWeight:700,cursor:"pointer",fontSize:14}}>
-              Send
-            </button>
-          </div>
-          <div style={{fontSize:11,color:"var(--text2)",marginTop:6,textAlign:"center"}}>
-            Short messages only · Moderated automatically
+          
+          {/* Sent Offers */}
+          <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:12,padding:20}}>
+            <h3 style={{fontFamily:"var(--font-head)",fontSize:18,fontWeight:600,marginBottom:16}}>📤 Sent Offers</h3>
+            {loading ? <div style={{color:"var(--text2)"}}>Loading...</div> : sentOffers.length === 0 ? <div style={{color:"var(--text2)"}}>No sent offers.</div> :
+              sentOffers.map(o => (
+                <div key={o.id} style={{padding:12,background:"var(--bg3)",border:"1px solid var(--border)",borderRadius:8,marginBottom:10,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <div>
+                    <div style={{fontSize:14,fontWeight:600}}>To {o.receiver.username}</div>
+                    <div style={{fontSize:12,color:"var(--text1)"}}>Offered {o.senderItems.length} items + {o.senderGems}💎</div>
+                  </div>
+                  <span style={{fontSize:12,color:o.status==="PENDING"?"var(--gold)":o.status==="ACCEPTED"?"var(--green)":"var(--red)",fontWeight:600}}>{o.status}</span>
+                </div>
+              ))
+            }
           </div>
         </div>
       </div>
-      )}
+    );
+  }
+
+  // BUILD OR REVIEW STEP
+  const isReview = step === "review" && activeOffer;
+  const theirItemIds = isReview ? [activeOffer.listing.itemId] : targetListing ? [targetListing.itemId] : [];
+  const theirItems = theirItemIds.map(id => items.find(i=>i.id===id)).filter(Boolean);
+  const theirVal = theirItems.reduce((s,i)=>s+getItemValue(i),0);
+  
+  const myVal = myOfferItems.reduce((s,i)=>s+getItemValue(i),0) + myGems;
+  const diff = myVal - theirVal;
+  const fairness = Math.abs(diff) < theirVal*0.05 ? "fair" : diff > 0 ? "overpay" : "underpay";
+
+  return (
+    <div style={{maxWidth:1100,margin:"0 auto",padding:"32px 24px",animation:"fadeIn 0.3s ease"}}>
+      <button onClick={()=>{setStep("dashboard"); setTargetListing(null); setActiveOffer(null);}} style={{background:"transparent",border:"none",color:"var(--text1)",cursor:"pointer",marginBottom:16,fontSize:14}}>← Back</button>
+      <h1 style={{fontFamily:"var(--font-head)",fontSize:28,fontWeight:700,marginBottom:24}}>🤝 {isReview ? "Review Offer" : "Build Offer"}</h1>
+      {error && <div style={{background:"rgba(239,68,68,0.1)",color:"var(--red)",padding:12,borderRadius:8,marginBottom:20}}>{error}</div>}
+
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:20}}>
+        {/* LEFT: MY OFFER */}
+        <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:12,padding:20}}>
+          <h3 style={{fontFamily:"var(--font-head)",fontSize:18,fontWeight:600,marginBottom:16}}>🧱 Your Offer</h3>
+          
+          <div style={{marginBottom:16}}>
+            <div style={{fontSize:12,color:"var(--text2)",marginBottom:8,textTransform:"uppercase",letterSpacing:1}}>Your Items</div>
+            {myOfferItems.length===0&&<div style={{fontSize:13,color:"var(--text2)",padding:10,background:"var(--bg3)",borderRadius:6,textAlign:"center"}}>No items added</div>}
+            {myOfferItems.map(item=>(
+              <div key={item.id} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 10px",background:"var(--bg3)",borderRadius:6,marginBottom:6}}>
+                <div style={{display:"flex",alignItems:"center",gap:8}}>
+                  <span>{item.icon}</span>
+                  <div>
+                    <div style={{fontSize:13,fontWeight:500}}>{item.name}</div>
+                    <div style={{fontSize:11,fontFamily:"var(--font-mono)",color:"var(--gold)"}}>{fmtVal(getItemValue(item))} 💎</div>
+                  </div>
+                </div>
+                <button onClick={()=>setMyOfferItems(o=>o.filter(i=>i.id!==item.id))} style={{background:"var(--redDim)",border:"none",color:"var(--red)",padding:"3px 8px",borderRadius:4,cursor:"pointer",fontSize:13}}>✕</button>
+              </div>
+            ))}
+          </div>
+
+          <div style={{marginBottom:12}}>
+            <div style={{fontSize:12,color:"var(--text2)",marginBottom:6}}>Add item to offer:</div>
+            <select onChange={e=>{
+              const id = parseInt(e.target.value);
+              const item = items.find(i=>i.id===id);
+              if(item && !myOfferItems.find(i=>i.id===id)) setMyOfferItems(o=>[...o,item]);
+              e.target.value="";
+            }} style={{width:"100%",background:"var(--bg3)",border:"1px solid var(--border)",color:"var(--text0)",padding:"9px 12px",borderRadius:8,fontSize:14}}>
+              <option value="">Select an item...</option>
+              {items.map(i=><option key={i.id} value={i.id}>{i.icon} {i.name} ({fmtVal(getItemValue(i))}💎)</option>)}
+            </select>
+          </div>
+
+          <div style={{marginBottom:16}}>
+            <div style={{fontSize:12,color:"var(--text2)",marginBottom:6}}>Add Gems 💎</div>
+            <div style={{display:"flex",gap:8}}>
+              {[0,500,1000,5000,10000].map(g=>(
+                <button key={g} onClick={()=>setMyGems(g)}
+                  style={{background:myGems===g?"var(--goldDim)":"var(--bg3)",border:myGems===g?"1px solid rgba(245,197,66,0.4)":"1px solid var(--border)",
+                  color:myGems===g?"var(--gold)":"var(--text1)",padding:"5px 10px",borderRadius:6,cursor:"pointer",fontSize:12,fontFamily:"var(--font-mono)"}}>
+                  {g===0?"None":fmtVal(g)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* VALUE INDICATOR */}
+          <div style={{
+            padding:16,borderRadius:10,border:"1px solid",
+            background: fairness==="fair"?"var(--greenDim)":fairness==="overpay"?"rgba(168,85,247,0.1)":"var(--redDim)",
+            borderColor: fairness==="fair"?"rgba(34,197,94,0.3)":fairness==="overpay"?"rgba(168,85,247,0.3)":"rgba(239,68,68,0.3)",
+          }}>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,textAlign:"center"}}>
+              <div>
+                <div style={{fontSize:11,color:"var(--text2)",marginBottom:3}}>YOUR VALUE</div>
+                <div style={{fontFamily:"var(--font-mono)",fontWeight:700,color:"var(--text0)"}}>{fmtVal(myVal)} 💎</div>
+              </div>
+              <div>
+                <div style={{fontSize:11,color:"var(--text2)",marginBottom:3}}>STATUS</div>
+                <div style={{fontWeight:700,fontSize:14,color:fairness==="fair"?"var(--green)":fairness==="overpay"?"var(--purple)":"var(--red)"}}>
+                  {fairness==="fair"?"✓ Fair":fairness==="overpay"?"▲ Overpay":"▼ Underpay"}
+                </div>
+              </div>
+              <div>
+                <div style={{fontSize:11,color:"var(--text2)",marginBottom:3}}>THEIR VALUE</div>
+                <div style={{fontFamily:"var(--font-mono)",fontWeight:700,color:"var(--text0)"}}>{fmtVal(theirVal)} 💎</div>
+              </div>
+            </div>
+          </div>
+
+          <div style={{display:"flex",gap:8,marginTop:16}}>
+            {isReview ? (
+              <button onClick={handleCounter} disabled={myOfferItems.length===0 && myGems===0}
+                style={{flex:1,background:"var(--accent)",color:"var(--bg0)",border:"none",padding:"11px",borderRadius:8,fontWeight:700,fontSize:14,cursor:"pointer",opacity:myOfferItems.length===0&&myGems===0?0.4:1}}>
+                Send Counter Offer
+              </button>
+            ) : (
+              <button onClick={handleSendOffer} disabled={myOfferItems.length===0 && myGems===0}
+                style={{flex:1,background:"var(--accent)",color:"var(--bg0)",border:"none",padding:"11px",borderRadius:8,fontWeight:700,fontSize:14,cursor:"pointer",opacity:myOfferItems.length===0&&myGems===0?0.4:1}}>
+                Send Offer
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* RIGHT: THEIR OFFER OR TARGET LISTING */}
+        <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:12,padding:20}}>
+          <h3 style={{fontFamily:"var(--font-head)",fontSize:16,fontWeight:600,marginBottom:12}}>
+            {isReview ? "📨 Original Offer" : "🎯 Target Listing"}
+          </h3>
+          {isReview && activeOffer && (
+            <div style={{marginBottom:16,padding:12,background:"var(--bg3)",borderRadius:8}}>
+              <div style={{fontSize:12,color:"var(--text2)",marginBottom:8}}>They offered:</div>
+              {activeOffer.senderItems.map(itemId => {
+                const i = items.find(x=>x.id===itemId);
+                return i ? <div key={i.id}>{i.icon} {i.name} ({fmtVal(getItemValue(i))}💎)</div> : null;
+              })}
+              {activeOffer.senderGems > 0 && <div>+ {activeOffer.senderGems}💎</div>}
+            </div>
+          )}
+
+          <div style={{fontSize:12,color:"var(--text2)",marginBottom:8}}>They want:</div>
+          {theirItems.map(item=>(
+            <div key={item.id} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",background:"var(--bg3)",borderRadius:6,marginBottom:6}}>
+              <span style={{fontSize:24}}>{item.icon}</span>
+              <div>
+                <div style={{fontSize:13,fontWeight:500}}>{item.name}</div>
+                <RarBadge rarity={item.rarity}/>
+                <span style={{fontSize:11,fontFamily:"var(--font-mono)",color:"var(--gold)",marginLeft:8}}>{fmtVal(getItemValue(item))} 💎</span>
+              </div>
+            </div>
+          ))}
+
+          {isReview && (
+            <div style={{display:"flex",gap:8,marginTop:20}}>
+              <button onClick={()=>handleAccept(activeOffer.id)}
+                style={{flex:1,background:"var(--greenDim)",border:"1px solid rgba(34,197,94,0.3)",color:"var(--green)",padding:"10px",borderRadius:8,fontWeight:700,cursor:"pointer",fontSize:13}}>
+                ✓ Accept Trade
+              </button>
+              <button onClick={()=>handleDecline(activeOffer.id)}
+                style={{flex:1,background:"var(--redDim)",border:"1px solid rgba(239,68,68,0.3)",color:"var(--red)",padding:"10px",borderRadius:8,cursor:"pointer",fontSize:13}}>
+                ✕ Decline
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
+
 
 // ===== NOTIFICATIONS PAGE =====
 function NotificationsPage({ notifications, loading, error, onMarkRead }) {
@@ -1215,7 +1259,18 @@ function NotificationsPage({ notifications, loading, error, onMarkRead }) {
 }
 
 // ===== PROFILE PAGE =====
-function ProfilePage({ user, items, recentTrades }) {
+function ProfilePage({ user, items }) {
+  const [history, setHistory] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (user) {
+      fetchJson("/trade/sessions")
+        .then(data => setHistory(data))
+        .catch(err => console.error("Failed to load history", err))
+        .finally(() => setLoading(false));
+    }
+  }, [user]);
   if (!user) {
     return (
       <div style={{padding:120,textAlign:"center",color:"var(--text1)"}}>
@@ -1278,13 +1333,15 @@ function ProfilePage({ user, items, recentTrades }) {
         {/* Trade History */}
         <div style={{background:"var(--bg2)",border:"1px solid var(--border)",borderRadius:12,padding:20}}>
           <h3 style={{fontFamily:"var(--font-head)",fontSize:18,fontWeight:600,marginBottom:16}}>📊 Trade History</h3>
-          {(recentTrades || []).slice(0, 5).map((t,i)=>(
+          {loading ? <div style={{fontSize:13,color:"var(--text2)"}}>Loading history...</div> :
+          history.length === 0 ? <div style={{fontSize:13,color:"var(--text2)"}}>No completed trades yet.</div> :
+          history.slice(0, 5).map((t,i)=>(
             <div key={i} style={{padding:"10px 0",borderBottom:"1px solid var(--border)"}}>
               <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
                 <span style={{fontSize:13}}><span style={{color:"var(--accent)"}}>{t.userA?.username}</span> ↔ <span style={{color:"var(--text0)"}}>{t.userB?.username}</span></span>
-                <span style={{fontSize:12,color:"var(--green)",fontWeight:600}}>Completed</span>
+                <span style={{fontSize:12,color:"var(--green)",fontWeight:600}}>{t.status || "Completed"}</span>
               </div>
-              <div style={{fontSize:11,color:"var(--text2)"}}>{t.offer?.listing?.item?.name} · {formatDate(t.createdAt)}</div>
+              <div style={{fontSize:11,color:"var(--text2)"}}>{t.offer?.listing?.item?.name || "Trade Items"} · {formatDate(t.createdAt)}</div>
             </div>
           ))}
         </div>
@@ -1552,8 +1609,10 @@ export default function App() {
   const [listings, setListings] = useState([]);
   const [stats, setStats] = useState({ activeListings: 0, completedTrades: 0, totalItems: 0, totalUsers: 0 });
   const [recentTrades, setRecentTrades] = useState([]);
+  const [targetListing, setTargetListing] = useState(null);
   const [loadingApp, setLoadingApp] = useState(true);
   const [serverError, setServerError] = useState("");
+  const [announcement, setAnnouncement] = useState("");
   const socketRef = useRef(null);
 
   const loadAppData = useCallback(async () => {
@@ -1619,6 +1678,21 @@ export default function App() {
     socket.on("receive_trade_message", (msg) => {
       console.log("Trade message", msg);
     });
+    socket.on("unread_count", (count) => {
+      setNotifCount(count);
+    });
+    socket.on("notification", (notif) => {
+      console.log("New notification", notif);
+      setNotifCount(c => c + 1);
+    });
+    socket.on("global_announcement", (ann) => {
+      setAnnouncement(ann.message);
+      setTimeout(() => setAnnouncement(""), 10000);
+    });
+    socket.on("inventory_synced", (data) => {
+      console.log("Inventory synced", data);
+      // Refresh items/stats logic could go here if needed
+    });
     socketRef.current = socket;
 
     return () => {
@@ -1650,9 +1724,9 @@ export default function App() {
       case "register": return <RegisterPage setPage={setPage} />;
       case "home": return <HomePage setPage={setPage} setSelectedItem={setSelectedItem} items={items} stats={stats} recentTrades={recentTrades} />;
       case "market": return <MarketPage setPage={setPage} setSelectedItem={setSelectedItem} items={items} />;
-      case "item": return <ItemDetailPage item={selectedItem} setPage={setPage} items={items} listings={listings} recentTrades={recentTrades} />;
-      case "listings": return <ListingsPage setPage={setPage} items={items} listings={listings} setListings={setListings} user={user} />;
-      case "offers": return <OffersPage />;
+      case "item": return <ItemDetailPage item={selectedItem} setPage={setPage} items={items} listings={listings} recentTrades={recentTrades} setSelectedItem={setSelectedItem} />;
+      case "listings": return <ListingsPage setPage={setPage} items={items} listings={listings} setListings={setListings} user={user} setTargetListing={setTargetListing} />;
+      case "offers": return <OffersPage targetListing={targetListing} setTargetListing={setTargetListing} user={user} items={items} />;
       case "profile": return <ProfilePage user={user} items={items} />;
       case "admin": return <AdminPage stats={stats} items={items} />;
       default: return <HomePage setPage={setPage} setSelectedItem={setSelectedItem} items={items} stats={stats} recentTrades={recentTrades} />;
@@ -1666,6 +1740,11 @@ export default function App() {
         <Nav page={page} setPage={setPage} notifCount={notifCount} user={user} onLogout={handleLogout} />
         <LiveTicker recentTrades={recentTrades} />
         <main style={{minHeight:"calc(100vh - 90px)"}}>
+          {announcement && (
+            <div style={{background:"var(--purpleDim)",color:"var(--purple)",textAlign:"center",padding:"12px",fontWeight:600,borderBottom:"1px solid rgba(168,85,247,0.3)"}}>
+              📢 {announcement}
+            </div>
+          )}
           {renderPage()}
         </main>
         <footer style={{
