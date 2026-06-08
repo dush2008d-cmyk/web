@@ -1,0 +1,474 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  MEMBER
+  MODERATOR
+  SENIOR_MODERATOR
+  ADMIN
+  OWNER
+  ROLE
+}
+
+enum UserStatus {
+  ACTIVE
+  BANNED
+  SUSPENDED
+}
+
+model User {
+  id                 String          @id @default(uuid())
+  username           String          @unique
+  robloxUsername     String?         @unique
+  avatar             String          @default("👤")
+  rep                Float           @default(0.0)
+  trades             Int             @default(0)
+  trust              Int             @default(100)
+  tradesCompleted    Int             @default(0)
+  tradesCancelled    Int             @default(0)
+  successfulTrades   Int             @default(0)
+  failedTrades       Int             @default(0)
+  listingsCreated    Int             @default(0)
+  reportsFiled       Int             @default(0)
+  warnings           Int             @default(0)
+  inventoryValue     Int             @default(0)
+  role               Role            @default(MEMBER)
+  status             UserStatus      @default(ACTIVE)
+  passwordHash       String
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  deletedAt          DateTime?       // Soft delete support
+  lastInventorySync  DateTime?
+
+  // Relations
+  sessions       UserSession[]
+  inventories    Inventory[]
+  listings       Listing[]       @relation("SellerListings")
+  offersSent     Offer[]         @relation("SenderOffers")
+  offersRecv     Offer[]         @relation("ReceiverOffers")
+  sessionsA      TradeSession[]  @relation("SessionUserA")
+  sessionsB      TradeSession[]  @relation("SessionUserB")
+  notifications  Notification[]
+  reviewsRecv    Reputation[]    @relation("UserReputation")
+  reviewsSent    Reputation[]    @relation("ReviewerReputation")
+  watchlist      Watchlist[]
+  priceAlerts    PriceAlert[]
+  adminLogs      AdminLog[]      @relation("AdminActions")
+  moderatorLogs  ModerationLog[] @relation("ModActions")
+  userModLogs    ModerationLog[] @relation("UserModHistory")
+  reportsSent    Report[]        @relation("Reporter")
+  reportsRecv    Report[]        @relation("ReportedUser")
+  announcements  Announcement[]
+  appeals        Appeal[]
+  riskScore      UserRiskScore?
+  syncLogs       InventorySyncLog[]
+  securityEvents SecurityEvent[]
+  modQueueItems  ModerationQueue[]
+}
+
+model UserSession {
+  id                String    @id @default(uuid())
+  userId            String
+  refreshTokenHash  String    @unique
+  deviceFingerprint String
+  ipHash            String
+  createdAt         DateTime  @default(now())
+  lastUsedAt        DateTime  @default(now())
+  revokedAt         DateTime? // Revocation support
+
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Item {
+  id          Int               @id @default(autoincrement())
+  name        String            @unique
+  rarity      String
+  baseValue   Int
+  copies      Int               @default(100)
+  demand      Int               @default(50)
+  trend       Float             @default(0.0)
+  icon        String
+  desc        String
+  createdAt   DateTime          @default(now())
+  deletedAt   DateTime?         // Soft delete
+
+  // Relations
+  inventories Inventory[]
+  listings    Listing[]
+  watchlist   Watchlist[]
+  priceAlerts PriceAlert[]
+  history     HistoricalValue[]
+  syncLogs    InventorySyncLog[]
+}
+
+model Inventory {
+  id        String   @id @default(uuid())
+  userId    String
+  itemId    Int
+  quantity  Int      @default(1)
+  verified  Boolean  @default(false)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item      Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, itemId])
+  @@index([userId])
+  @@index([itemId])
+}
+
+model InventorySyncLog {
+  id             String   @id @default(uuid())
+  userId         String
+  itemId         Int
+  previousAmount Int
+  newAmount      Int
+  source         String   // "ROBLOX_GAME", "ADMIN_OVERRIDE"
+  syncedAt       DateTime @default(now())
+
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item           Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([itemId])
+}
+
+enum ListingStatus {
+  ACTIVE
+  CANCELLED
+  COMPLETED
+}
+
+model Listing {
+  id         String        @id @default(uuid())
+  sellerId   String
+  itemId     Int
+  wantItems  Json          // Array of item IDs
+  minValue   Int           @default(0)
+  negotiable Boolean       @default(false)
+  status     ListingStatus @default(ACTIVE)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  deletedAt  DateTime?     // Soft delete
+
+  seller     User          @relation("SellerListings", fields: [sellerId], references: [id], onDelete: Cascade)
+  item       Item          @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  offers     Offer[]
+
+  @@index([sellerId])
+  @@index([itemId])
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  COUNTERED
+}
+
+model Offer {
+  id            String        @id @default(uuid())
+  listingId     String
+  senderId      String
+  receiverId    String
+  senderItems   Json          // Array of item IDs
+  senderGems    Int           @default(0)
+  receiverItems Json          // Array of item IDs
+  receiverGems  Int           @default(0)
+  status        OfferStatus   @default(PENDING)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  deletedAt     DateTime?     // Soft delete
+
+  listing       Listing       @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  sender        User          @relation("SenderOffers", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver      User          @relation("ReceiverOffers", fields: [receiverId], references: [id], onDelete: Cascade)
+  tradeSessions TradeSession[]
+
+  @@index([listingId])
+  @@index([senderId])
+  @@index([receiverId])
+}
+
+enum SessionStatus {
+  ACTIVE
+  COMPLETED
+  EXPIRED
+  CANCELLED
+}
+
+model TradeSession {
+  id            String        @id @default(uuid())
+  offerId       String
+  userAId       String
+  userBId       String
+  status        SessionStatus @default(ACTIVE)
+  tradeToken    String        @unique // Cryptographically secure token
+  sessionSecret String        // Session encryption key
+  tradeCode     String        @unique // Short secure trade code
+  location      String        @default("Grand Exchange Zone 3, Platform B")
+  serverCode    String
+  expiresAt     DateTime
+  createdAt     DateTime      @default(now())
+  deletedAt     DateTime?     // Soft delete
+
+  offer         Offer         @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  userA         User          @relation("SessionUserA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB         User          @relation("SessionUserB", fields: [userBId], references: [id], onDelete: Cascade)
+  audits        TradeAudit[]
+
+  @@index([userAId])
+  @@index([userBId])
+}
+
+model TradeAudit {
+  id           String   @id @default(uuid())
+  tradeId      String
+  action       String   // "CREATED", "ACCEPTED", "COMPLETED", "EXPIRED", "ITEMS_TRANSFERRED"
+  performedBy  String   // "USER_A", "USER_B", "SYSTEM"
+  timestamp    DateTime @default(now())
+
+  tradeSession TradeSession @relation(fields: [tradeId], references: [id], onDelete: Cascade)
+
+  @@index([tradeId])
+}
+
+enum NotificationType {
+  OFFER_RECEIVED
+  OFFER_ACCEPTED
+  OFFER_REJECTED
+  COUNTER_OFFER
+  PRICE_ALERT
+  WATCHLIST_UPDATE
+  SYSTEM_ALERT
+  MODERATION_ALERT
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  title     String
+  message   String
+  type      NotificationType
+  read      Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Reputation {
+  id         String   @id @default(uuid())
+  userId     String
+  reviewerId String
+  rating     Float
+  text       String
+  createdAt  DateTime @default(now())
+
+  user       User     @relation("UserReputation", fields: [userId], references: [id], onDelete: Cascade)
+  reviewer   User     @relation("ReviewerReputation", fields: [reviewerId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, reviewerId])
+  @@index([userId])
+}
+
+model Watchlist {
+  id        String   @id @default(uuid())
+  userId    String
+  itemId    Int
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item      Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, itemId])
+  @@index([userId])
+}
+
+enum Condition {
+  ABOVE
+  BELOW
+}
+
+model PriceAlert {
+  id          String    @id @default(uuid())
+  userId      String
+  itemId      Int
+  targetValue Int
+  condition   Condition
+  active      Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  item        Item      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model AdminLog {
+  id        String   @id @default(uuid())
+  adminId   String
+  action    String   // "ITEM_CREATE", "ITEM_DELETE", "VALUE_OVERRIDE", "REVOKE_SESSION", "ROLE_CHANGE"
+  targetId  String?
+  details   String
+  createdAt DateTime @default(now())
+
+  admin     User     @relation("AdminActions", fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+}
+
+enum ModAction {
+  WARN
+  MUTE
+  BAN
+  UNBAN
+  UNMUTE
+}
+
+model ModerationLog {
+  id           String    @id @default(uuid())
+  moderatorId  String
+  userId       String
+  action       ModAction
+  duration     Int?
+  reason       String
+  createdAt    DateTime  @default(now())
+
+  moderator    User      @relation("ModActions", fields: [moderatorId], references: [id], onDelete: Cascade)
+  user         User      @relation("UserModHistory", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([moderatorId])
+  @@index([userId])
+}
+
+enum ReportStatus {
+  PENDING
+  RESOLVED
+}
+
+model Report {
+  id             String       @id @default(uuid())
+  reporterId     String
+  reportedUserId String
+  reason         String
+  status         ReportStatus @default(PENDING)
+  moderatorNotes String?
+  createdAt      DateTime     @default(now())
+  deletedAt      DateTime?    // Soft delete
+
+  reporter       User         @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser   User         @relation("ReportedUser", fields: [reportedUserId], references: [id], onDelete: Cascade)
+
+  @@index([reporterId])
+  @@index([reportedUserId])
+}
+
+enum BroadcastType {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+model Announcement {
+  id        String        @id @default(uuid())
+  title     String
+  content   String
+  authorId  String
+  type      BroadcastType @default(INFO)
+  createdAt DateTime      @default(now())
+
+  author    User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([authorId])
+}
+
+model HistoricalValue {
+  id        String   @id @default(uuid())
+  itemId    Int
+  value     Int
+  date      DateTime @default(now())
+
+  item      Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId])
+}
+
+enum AppealStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Appeal {
+  id          String       @id @default(uuid())
+  userId      String
+  reason      String
+  status      AppealStatus @default(PENDING)
+  notes       String?
+  createdAt   DateTime     @default(now())
+  deletedAt   DateTime?    // Soft delete
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model UserRiskScore {
+  userId      String   @id
+  score       Int      @default(0)
+  lastUpdated DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum ModQueueStatus {
+  PENDING
+  REVIEWING
+  RESOLVED
+}
+
+model ModerationQueue {
+  id        String         @id @default(uuid())
+  userId    String
+  content   String
+  reason    String
+  severity  Int            @default(0)
+  status    ModQueueStatus @default(PENDING)
+  createdAt DateTime       @default(now())
+
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model MarketEvent {
+  id        String   @id @default(uuid())
+  itemId    Int
+  eventType String   // "VALUE_UPDATED", "ANOMALY_DETECTED", "VOLUME_SPIKE"
+  details   String
+  createdAt DateTime @default(now())
+
+  @@index([itemId])
+}
+
+model SecurityEvent {
+  id                String   @id @default(uuid())
+  userId            String?
+  eventType         String   // "BRUTE_FORCE_ATTEMPT", "JWT_REPLAY", "SUSPICIOUS_IP", "SESSION_REVOKED"
+  details           String
+  ipHash            String
+  deviceFingerprint String
+  createdAt         DateTime @default(now())
+
+  user              User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+}
